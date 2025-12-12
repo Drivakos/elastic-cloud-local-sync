@@ -1,0 +1,71 @@
+version: '3.7'
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    container_name: local-elastic
+    environment:
+      - node.name=local-elastic
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200 >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  elastic-init:
+    image: taskrabbit/elasticsearch-dump
+    profiles:
+      - init
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    entrypoint: 
+      - sh
+      - -c
+    command: 
+      - |
+        apk add --no-cache curl jq || true
+        
+        INPUT_URL="${ELASTIC_REMOTE_INPUT_URL}"
+        OUTPUT_URL="${ELASTIC_LOCAL_OUTPUT_URL}"
+
+        echo "Fetching indices..."
+        # Double $$ needed for docker-compose to pass literal $ to the shell
+        INDICES=$$(curl -s "$$INPUT_URL/_cat/indices?v" | awk 'NR>1 {print $$3}')
+
+        for INDEX in $$INDICES; do
+          if [ "$$INDEX" = ".kibana_1" ]; then
+            echo "Skipping kibana index: $$INDEX"
+            continue
+          fi
+
+          echo "---------------------------------------------------"
+          echo "Processing index: $$INDEX"
+          echo "---------------------------------------------------"
+
+          echo "  > Copying Mapping..."
+          elasticdump \
+            --input="$$INPUT_URL/$$INDEX" \
+            --output="$$OUTPUT_URL/$$INDEX" \
+            --type=mapping \
+            --limit=1000 || echo "Failed to copy mapping for $$INDEX"
+
+          echo "  > Copying Data..."
+          elasticdump \
+            --input="$$INPUT_URL/$$INDEX" \
+            --output="$$OUTPUT_URL/$$INDEX" \
+            --type=data \
+            --limit=1000 || echo "Failed to copy data for $$INDEX"
+            
+        done
+        echo "Done!"
+
+volumes:
+  esdata:
+    driver: local
